@@ -44,6 +44,5 @@ export const VIDEO_SOURCE_LABEL: Record<VideoSource, string> = {
 
 /** ชนิดบทเรียนที่ยังแก้ไขเนื้อหาไม่ได้ในเฟสนี้ — รอโมดูลของตัวเอง */
 export const LESSON_TYPE_PHASE: Partial<Record<LessonType, string>> = {
-  QUIZ: "สร้างแบบทดสอบแล้วผูกกับบทนี้ที่หน้า “แบบทดสอบ” ของคอร์ส",
   ASSIGNMENT: "สร้างงานแล้วผูกกับบทนี้ที่หน้า “งานที่ต้องส่ง” ของคอร์ส",
 };

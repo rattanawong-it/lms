@@ -48,6 +48,12 @@ function revalidateCourse(courseId: string, slug?: string) {
   if (slug) revalidatePath(`/courses/${slug}`);
 }
 
+/** การผูกแบบทดสอบเปลี่ยน — หน้ารายการแบบทดสอบและหน้าเรียนต้องเห็นผลทันที */
+function revalidateQuizLinks(courseId: string) {
+  revalidatePath(`/teach/courses/${courseId}/quizzes`);
+  revalidatePath("/learn", "layout");
+}
+
 function readCourseForm(formData: FormData) {
   return {
     title: formData.get("title"),
@@ -409,6 +415,62 @@ async function resolveLessonAsset(
   return { ok: true, assetId: asset.id };
 }
 
+/**
+ * ผูกแบบทดสอบจากหน้าต่างบทเรียน (CHANGELOG #56) — ใช้กติกาเดียวกับ `saveQuiz()` ฝั่งแบบทดสอบ:
+ * แบบทดสอบต้องอยู่ในคอร์สเดียวกัน และหนึ่งแบบทดสอบผูกได้กับบทเดียว
+ * คืน `undefined` = ไม่แตะการผูกเดิม (ฟอร์มไม่ได้ส่งช่องนี้มา) · `null` = ยกเลิกการผูก
+ * บทที่เปลี่ยนเป็นชนิดอื่นถูกยกเลิกการผูกเสมอ ไม่ให้แบบทดสอบค้างอยู่กับบทที่ผู้เรียนเข้าทำไม่ได้
+ */
+async function resolveQuizLink(
+  formData: FormData,
+  data: LessonData,
+  courseId: string,
+  lessonId: string | null,
+): Promise<{ ok: true; quizId: string | null | undefined } | { ok: false; message: string; fieldErrors: Record<string, string> }> {
+  if (data.type !== LessonType.QUIZ) return { ok: true, quizId: lessonId ? null : undefined };
+
+  const raw = formData.get("quizId");
+  if (raw === null) return { ok: true, quizId: undefined };
+  if (typeof raw !== "string" || raw === "" || raw === "none") return { ok: true, quizId: null };
+
+  const quiz = await db.quiz.findFirst({ where: { id: raw, courseId }, select: { id: true, lessonId: true } });
+  if (!quiz) {
+    return { ok: false, message: "ไม่พบแบบทดสอบ", fieldErrors: { quizId: "เลือกแบบทดสอบของคอร์สนี้" } };
+  }
+  if (quiz.lessonId && quiz.lessonId !== lessonId) {
+    return {
+      ok: false,
+      message: "แบบทดสอบนี้ผูกกับบทอื่นแล้ว",
+      fieldErrors: { quizId: "แบบทดสอบนี้ผูกกับบทอื่นแล้ว — ยกเลิกการผูกเดิมก่อน" },
+    };
+  }
+  return { ok: true, quizId: quiz.id };
+}
+
+/** เขียนการผูกแบบทดสอบใน transaction เดียวกับการบันทึกบทเรียน */
+async function applyQuizLink(tx: Prisma.TransactionClient, lessonId: string, quizId: string | null | undefined) {
+  if (quizId === undefined) return;
+  await tx.quiz.updateMany({
+    where: { lessonId, ...(quizId ? { id: { not: quizId } } : {}) },
+    data: { lessonId: null },
+  });
+  if (!quizId) return;
+  // ตรวจซ้ำในคำสั่งเดียว — กันกรณีมีคนผูกแบบทดสอบนี้กับบทอื่นระหว่างทาง
+  const linked = await tx.quiz.updateMany({
+    where: { id: quizId, OR: [{ lessonId: null }, { lessonId }] },
+    data: { lessonId },
+  });
+  if (linked.count !== 1) throw new QuizLinkConflict();
+}
+
+class QuizLinkConflict extends Error {}
+
+const QUIZ_CONFLICT_RESULT: ActionResult = {
+  ok: false,
+  message: "แบบทดสอบนี้ผูกกับบทอื่นแล้ว",
+  fieldErrors: { quizId: "แบบทดสอบนี้ผูกกับบทอื่นแล้ว — ยกเลิกการผูกเดิมก่อน" },
+};
+
 /** แปลงผลจาก schema เป็นข้อมูลที่เขียนลง Lesson โดยล้างฟิลด์ที่ไม่เกี่ยวกับชนิดนั้นทิ้ง */
 function lessonWriteData(
   data: LessonData,
@@ -455,33 +517,53 @@ export async function createLesson(formData: FormData): Promise<ActionResult> {
   const asset = await resolveLessonAsset(parsed.data, access.user.id, null);
   if (!asset.ok) return { ok: false, message: asset.message };
 
+  const quiz = await resolveQuizLink(formData, parsed.data, section.courseId, null);
+  if (!quiz.ok) return quiz;
+
   const last = await db.lesson.findFirst({
     where: { sectionId },
     orderBy: { position: "desc" },
     select: { position: true },
   });
 
-  const created = await db.lesson.create({
-    data: {
-      sectionId,
-      position: (last?.position ?? 0) + 1,
-      ...lessonWriteData(parsed.data, {
-        assetId: asset.assetId,
-        content: readRichText(formData, "content"),
-      }),
-    },
-    select: { id: true, title: true },
-  });
+  let created: { id: string; title: string };
+  try {
+    created = await db.$transaction(async (tx) => {
+      const lesson = await tx.lesson.create({
+        data: {
+          sectionId,
+          position: (last?.position ?? 0) + 1,
+          ...lessonWriteData(parsed.data, {
+            assetId: asset.assetId,
+            content: readRichText(formData, "content"),
+          }),
+        },
+        select: { id: true, title: true },
+      });
+      await applyQuizLink(tx, lesson.id, quiz.quizId);
+      return lesson;
+    });
+  } catch (error) {
+    if (error instanceof QuizLinkConflict) return QUIZ_CONFLICT_RESULT;
+    throw error;
+  }
 
   await writeAudit({
     actorId: access.user.id,
     action: "lesson.create",
     entity: "Lesson",
     entityId: created.id,
-    after: { courseId: section.courseId, sectionId, title: created.title, type: parsed.data.type },
+    after: {
+      courseId: section.courseId,
+      sectionId,
+      title: created.title,
+      type: parsed.data.type,
+      ...(quiz.quizId ? { quizId: quiz.quizId } : {}),
+    },
   });
 
   revalidateCourse(section.courseId);
+  if (quiz.quizId) revalidateQuizLinks(section.courseId);
   return { ok: true, message: `เพิ่มบทเรียน "${created.title}" แล้ว` };
 }
 
@@ -498,6 +580,7 @@ export async function updateLesson(formData: FormData): Promise<ActionResult> {
       type: true,
       assetId: true,
       section: { select: { courseId: true } },
+      quiz: { select: { id: true } },
     },
   });
   if (!lesson) return { ok: false, message: "ไม่พบบทเรียนที่ต้องการแก้ไข" };
@@ -512,24 +595,38 @@ export async function updateLesson(formData: FormData): Promise<ActionResult> {
   const asset = await resolveLessonAsset(parsed.data, access.user.id, lesson.assetId);
   if (!asset.ok) return { ok: false, message: asset.message };
 
-  await db.lesson.update({
-    where: { id: idParsed.data.id },
-    data: lessonWriteData(parsed.data, {
-      assetId: asset.assetId,
-      content: readRichText(formData, "content"),
-    }),
-  });
+  const quiz = await resolveQuizLink(formData, parsed.data, lesson.section.courseId, idParsed.data.id);
+  if (!quiz.ok) return quiz;
 
+  try {
+    await db.$transaction(async (tx) => {
+      await tx.lesson.update({
+        where: { id: idParsed.data.id },
+        data: lessonWriteData(parsed.data, {
+          assetId: asset.assetId,
+          content: readRichText(formData, "content"),
+        }),
+      });
+      await applyQuizLink(tx, idParsed.data.id, quiz.quizId);
+    });
+  } catch (error) {
+    if (error instanceof QuizLinkConflict) return QUIZ_CONFLICT_RESULT;
+    throw error;
+  }
+
+  const quizBefore = lesson.quiz?.id ?? null;
+  const quizAfter = quiz.quizId === undefined ? quizBefore : quiz.quizId;
   await writeAudit({
     actorId: access.user.id,
     action: "lesson.update",
     entity: "Lesson",
     entityId: idParsed.data.id,
-    before: { title: lesson.title, type: lesson.type },
-    after: { title: parsed.data.title, type: parsed.data.type },
+    before: { title: lesson.title, type: lesson.type, quizId: quizBefore },
+    after: { title: parsed.data.title, type: parsed.data.type, quizId: quizAfter },
   });
 
   revalidateCourse(lesson.section.courseId);
+  if (quizBefore !== quizAfter) revalidateQuizLinks(lesson.section.courseId);
   return { ok: true, message: "บันทึกบทเรียนแล้ว" };
 }
 

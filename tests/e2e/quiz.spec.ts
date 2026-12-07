@@ -118,6 +118,36 @@ test.describe("ผู้สอนเตรียมแบบทดสอบ", ()
     await page.getByRole("button", { name: "สร้างแบบทดสอบ" }).click();
     await expect(page.getByText("สร้างแบบทดสอบแล้ว")).toBeVisible({ timeout: 15_000 });
     await expect(page.locator("[data-quiz]").filter({ hasText: QUIZ_TITLE })).toContainText(`บทเรียน: ${LESSON}`);
+  });
+
+  test("ผูกและยกเลิกผูกแบบทดสอบจากหน้าต่างแก้ไขบทเรียน (CHANGELOG #56)", async ({ page }, info) => {
+    const coursePath = await openCourse(page, info.project.name);
+    const quizCard = page.locator("[data-quiz]").filter({ hasText: QUIZ_TITLE });
+
+    async function editLesson(choice: string) {
+      await page.goto(`${coursePath}/curriculum`);
+      await page.getByRole("button", { name: `แก้ไขบทเรียน ${LESSON}` }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("แบบทดสอบ", { exact: true }).click();
+      await page.getByRole("option", { name: choice }).click();
+      await dialog.getByRole("button", { name: "บันทึก", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("บันทึกบทเรียนแล้ว")).toBeVisible({ timeout: 15_000 });
+    }
+
+    // ค่าเดิมในหน้าต่างต้องเป็นแบบทดสอบที่ผูกไว้จากฝั่งแบบทดสอบ
+    await page.goto(`${coursePath}/curriculum`);
+    await page.getByRole("button", { name: `แก้ไขบทเรียน ${LESSON}` }).click();
+    await expect(page.getByRole("dialog").getByLabel("แบบทดสอบ", { exact: true })).toContainText(QUIZ_TITLE);
+    await page.keyboard.press("Escape");
+
+    await editLesson("ยังไม่ผูก (ผู้เรียนยังเข้าทำไม่ได้)");
+    await page.goto(`${coursePath}/quizzes`);
+    await expect(quizCard).toContainText("ยังไม่ผูกกับบทเรียน");
+
+    await editLesson(QUIZ_TITLE);
+    await page.goto(`${coursePath}/quizzes`);
+    await expect(quizCard).toContainText(`บทเรียน: ${LESSON}`);
 
     await page.goto(coursePath);
     await page.getByRole("button", { name: "ส่งให้คณะอนุมัติ" }).click();

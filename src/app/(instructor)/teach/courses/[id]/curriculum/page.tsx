@@ -4,7 +4,7 @@ import { Settings, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/shared/page-header";
 import { CurriculumEditor } from "@/features/courses/components/curriculum-editor";
-import { getCourseHeader, getCurriculum } from "@/features/courses/queries";
+import { getCourseHeader, getCurriculum, getQuizLinkOptions } from "@/features/courses/queries";
 
 export async function generateMetadata(
   props: PageProps<"/teach/courses/[id]/curriculum">,
@@ -19,7 +19,11 @@ export default async function CurriculumPage(
   props: PageProps<"/teach/courses/[id]/curriculum">,
 ) {
   const { id } = await props.params;
-  const [course, sections] = await Promise.all([getCourseHeader(id), getCurriculum(id)]);
+  const [course, sections, quizzes] = await Promise.all([
+    getCourseHeader(id),
+    getCurriculum(id),
+    getQuizLinkOptions(id),
+  ]);
 
   return (
     <>
@@ -41,7 +45,7 @@ export default async function CurriculumPage(
           </>
         }
       />
-      <CurriculumEditor courseId={course.id} sections={sections} />
+      <CurriculumEditor courseId={course.id} sections={sections} quizzes={quizzes} />
     </>
   );
 }

@@ -209,8 +209,23 @@ export type CurriculumSection = {
     content: unknown;
     asset: AttachedAsset | null;
     attachments: (AttachedAsset & { id: string; downloadable: boolean })[];
+    /** แบบทดสอบที่ผูกกับบทนี้ (เฉพาะบทชนิด QUIZ) */
+    quizId: string | null;
   }[];
 };
+
+/** แบบทดสอบของคอร์สที่เลือกผูกกับบทเรียนได้ในหน้าสารบัญ */
+export type QuizLinkOption = { id: string; title: string; lessonId: string | null };
+
+/** รายการแบบทดสอบของคอร์ส — ให้หน้าต่างแก้ไขบทเรียนเลือกผูกได้จากฝั่งบทเรียน */
+export async function getQuizLinkOptions(courseId: string): Promise<QuizLinkOption[]> {
+  await assertCourseAccess(courseId, "teach");
+  return db.quiz.findMany({
+    where: { courseId },
+    orderBy: { title: "asc" },
+    select: { id: true, title: true, lessonId: true },
+  });
+}
 
 /** FR-04.2 — โครงสร้างบท/บทเรียนของคอร์ส */
 export async function getCurriculum(courseId: string): Promise<CurriculumSection[]> {
@@ -245,6 +260,7 @@ export async function getCurriculum(courseId: string): Promise<CurriculumSection
             orderBy: { id: "asc" },
             select: { id: true, downloadable: true, asset: { select: assetSelect } },
           },
+          quiz: { select: { id: true } },
         },
       },
     },
@@ -252,8 +268,9 @@ export async function getCurriculum(courseId: string): Promise<CurriculumSection
 
   return sections.map((section) => ({
     ...section,
-    lessons: section.lessons.map((lesson) => ({
+    lessons: section.lessons.map(({ quiz, ...lesson }) => ({
       ...lesson,
+      quizId: quiz?.id ?? null,
       asset: toAttached(lesson.asset),
       attachments: lesson.attachments.map((a) => ({
         id: a.id,

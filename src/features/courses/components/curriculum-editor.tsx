@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Layers, Loader2, Paperclip, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -43,7 +44,7 @@ import {
   VIDEO_SOURCE_LABEL,
 } from "@/features/courses/lib/labels";
 import { SortableItem, SortableList } from "@/features/courses/components/sortable-row";
-import type { CurriculumSection } from "@/features/courses/queries";
+import type { CurriculumSection, QuizLinkOption } from "@/features/courses/queries";
 import { AssetKind, LessonType, VideoSource } from "@/generated/prisma/enums";
 import { submitForm } from "@/lib/form";
 import { LESSON_DOCUMENT_KINDS } from "@/lib/upload-limits";
@@ -72,9 +73,11 @@ function toLocalInput(value: Date | null): string {
 export function CurriculumEditor({
   courseId,
   sections: initialSections,
+  quizzes,
 }: {
   courseId: string;
   sections: CurriculumSection[];
+  quizzes: QuizLinkOption[];
 }) {
   const router = useRouter();
   const [dialog, setDialog] = React.useState<DialogState>({ mode: "closed" });
@@ -170,6 +173,7 @@ export function CurriculumEditor({
   const editingSection = dialog.mode === "section-edit" ? dialog.section : null;
 
   const totalLessons = sections.reduce((sum, s) => sum + s.lessons.length, 0);
+  const lessonTitles = new Map(sections.flatMap((s) => s.lessons.map((l) => [l.id, l.title] as const)));
 
   return (
     <>
@@ -414,12 +418,58 @@ export function CurriculumEditor({
                     {fieldErrors.type}
                   </p>
                 ) : null}
-                {LESSON_TYPE_PHASE[lessonType] ? (
+                {lessonType !== LessonType.QUIZ && LESSON_TYPE_PHASE[lessonType] ? (
                   <p className="text-muted-foreground text-[11.5px]">
                     ตอนนี้บันทึกได้แค่ชื่อและตำแหน่ง — {LESSON_TYPE_PHASE[lessonType]}
                   </p>
                 ) : null}
               </div>
+
+              {lessonType === LessonType.QUIZ ? (
+                <div className="space-y-[7px]">
+                  <Label htmlFor="lesson-quiz" className="text-[12.5px] font-medium">
+                    แบบทดสอบ
+                  </Label>
+                  <Select
+                    key={`quiz-${editingLesson?.id ?? "new"}`}
+                    name="quizId"
+                    defaultValue={editingLesson?.quizId ?? "none"}
+                  >
+                    <SelectTrigger id="lesson-quiz" className="bg-card h-11 w-full rounded-[9px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">ยังไม่ผูก (ผู้เรียนยังเข้าทำไม่ได้)</SelectItem>
+                      {quizzes.map((q) => {
+                        // ผูกกับบทอื่นอยู่ — แสดงให้เห็นแต่เลือกไม่ได้ (หนึ่งแบบทดสอบต่อหนึ่งบท)
+                        const linkedElsewhere = q.lessonId !== null && q.lessonId !== editingLesson?.id;
+                        return (
+                          <SelectItem key={q.id} value={q.id} disabled={linkedElsewhere}>
+                            {q.title}
+                            {linkedElsewhere
+                              ? ` (ผูกกับ “${lessonTitles.get(q.lessonId!) ?? "บทอื่น"}” แล้ว)`
+                              : ""}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                  {fieldErrors.quizId ? (
+                    <p role="alert" className="text-danger-fg text-[12px] font-medium">
+                      {fieldErrors.quizId}
+                    </p>
+                  ) : null}
+                  <p className="text-muted-foreground text-[11.5px]">
+                    {quizzes.length === 0 ? "ยังไม่มีแบบทดสอบในคอร์สนี้ — " : "ผู้เรียนเข้าทำจากบทนี้ และบทนี้นับว่าเรียนจบเมื่อสอบผ่าน · "}
+                    <Link
+                      href={`/teach/courses/${courseId}/quizzes`}
+                      className="text-primary font-medium underline-offset-2 hover:underline"
+                    >
+                      {quizzes.length === 0 ? "สร้างแบบทดสอบ" : "จัดการแบบทดสอบ"}
+                    </Link>
+                  </p>
+                </div>
+              ) : null}
 
               {lessonType === LessonType.VIDEO ? (
                 <>
